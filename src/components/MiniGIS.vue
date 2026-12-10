@@ -106,6 +106,8 @@
               </div>
             </section>
 <!-- BLOK -->
+
+
 <section class="panel-section">
   <div class="section-head">
     <span class="section-title">Blok</span>
@@ -132,6 +134,8 @@
     </button>
   </div>
 </section>
+
+
             <!-- RASTER MANAGER -->
             <section class="panel-section raster-section">
               <div class="section-head">
@@ -212,6 +216,61 @@
                 </div>
               </div>
             </section>
+
+            <!-- SATUAN LAHAN -->
+<section class="panel-section">
+  <div class="section-head">
+    <span class="section-title">Satuan lahan</span>
+    <span class="count-pill">{{ satuanItems.length }}</span>
+  </div>
+
+  <div v-if="!satuanItems.length" class="empty-hint">
+    Shapefile SATUAN LAHAN tidak ditemukan.
+  </div>
+
+  <div v-for="cat in satuanCategories" :key="cat.key" class="raster-category">
+    <button
+      type="button"
+      class="category-header"
+      :aria-expanded="!!expandedSatuan[cat.key]"
+      @click="expandedSatuan[cat.key] = !expandedSatuan[cat.key]"
+    >
+      <svg
+        :class="['category-arrow', expandedSatuan[cat.key] ? 'open' : '']"
+        width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+      ><path d="M6 9l6 6 6-6"/></svg>
+      <span class="category-name">{{ cat.name }}</span>
+      <span v-if="cat.hasLoading" class="category-dot loading"></span>
+      <span v-else-if="cat.hasActive" class="category-dot active"></span>
+      <span class="category-count">{{ cat.items.length }} layer</span>
+    </button>
+
+    <div v-show="expandedSatuan[cat.key]" class="category-body">
+      <div class="layer-list">
+        <div v-for="item in cat.items" :key="item.id" class="layer-item" style="cursor:default">
+          <span class="layer-chip" :style="{ borderColor: item.color, background: item.color + '40' }"></span>
+          <div class="layer-text">
+            <span :class="['layer-name', item.visible ? '' : 'is-hidden']" :title="item.name">{{ item.name }}</span>
+            <span class="layer-meta">
+              {{ item.loading ? 'Memuat…' : item.error ? item.error : item.geojson ? item.count + ' fitur' : 'Klik mata untuk memuat' }}
+            </span>
+          </div>
+          <button v-if="item.geojson" type="button" class="icon-btn" title="Zoom ke layer" @click="zoomToSatuan(item)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
+          </button>
+          <span v-if="item.loading" class="spinner"></span>
+          <button v-else type="button" :class="['icon-btn', item.visible ? 'on' : '']"
+                  :title="item.visible ? 'Sembunyikan' : 'Tampilkan'" @click="toggleSatuan(item)">
+            <svg v-if="item.visible" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+
           </div>
 
           <footer v-if="activeLayer" class="sidebar-footer">
@@ -262,8 +321,17 @@
         </div>
 
         <!-- Floating legend -->
-        <div v-if="rasterLegend || visibleVectorLayers.length || (blok.geojson && blok.visible)" class="map-legend">
+        <div v-if="rasterLegend || visibleVectorLayers.length || visibleSatuan.length || (blok.geojson && blok.visible)" class="map-legend">
           <div>LEGENDA</div>
+
+          <div v-if="visibleSatuan.length" class="legend-block">
+  <div class="legend-title">Satuan lahan</div>
+  <div v-for="item in visibleSatuan" :key="item.id" class="legend-item">
+    <span class="legend-symbol legend-symbol--vector"
+          :style="{ background: item.color + '33', borderColor: item.color }"></span>
+    <span class="legend-label">{{ item.name }}</span>
+  </div>
+</div>
           <div v-if="rasterLegend" class="legend-block">
             
             <div class="legend-title">{{ rasterLegend.title }}</div>
@@ -499,6 +567,159 @@ function zoomToBlok() {
   const b = blokLeaflet.getBounds()
   if (b.isValid()) map.fitBounds(b, { padding: [40, 40] })
 }
+
+// ── SATUAN LAHAN (folder → subfolder → shapefile) ─────────────────────────
+const SATUAN_ROOT = '/src/vectors/SATUAN LAHAN/'
+const SATUAN_EXTS = ['shp', 'shx', 'dbf', 'prj', 'cpg']
+
+const satuanFiles = import.meta.glob('/src/vectors/SATUAN LAHAN/**/*', {
+  eager: true,
+  query: '?url',
+  import: 'default'
+})
+
+const satuanItems = ref([])
+const expandedSatuan = ref({})
+const satuanLeaflet = {} // itemId → L.geoJSON
+
+function initializeSatuanItems() {
+  const groups = {}
+
+  Object.entries(satuanFiles).forEach(([path, url]) => {
+    const parts = path.slice(SATUAN_ROOT.length).split('/')
+    const file = parts.pop()
+    const dot = file.lastIndexOf('.')
+    if (dot < 0) return
+
+    const ext = file.slice(dot + 1).toLowerCase()
+    if (!SATUAN_EXTS.includes(ext)) return // abaikan .xml, .sbn, .qmd, dll.
+
+    const name = file.slice(0, dot)
+    const category = parts[0] || ''           // '' = folder utama
+    const id = `${parts.join('/')}/${name}`.toLowerCase()
+
+    ;(groups[id] ||= { id, category, name, files: {} }).files[ext] = url
+  })
+
+  satuanItems.value = Object.values(groups)
+    .filter(g => g.files.shp)
+    .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name))
+    .map((g, i) => ({
+      ...g,
+      color: LAYER_COLORS[i % LAYER_COLORS.length],
+      visible: false,
+      loading: false,
+      error: null,
+      geojson: null,
+      count: 0,
+    }))
+}
+
+const satuanCategories = computed(() => {
+  const groups = {}
+  satuanItems.value.forEach(it => { (groups[it.category] ||= []).push(it) })
+
+  const toCat = (key, name, items) => ({
+    key, name, items,
+    hasActive: items.some(i => i.visible),
+    hasLoading: items.some(i => i.loading),
+  })
+
+  const named = Object.keys(groups)
+    .filter(k => k !== '')
+    .sort((a, b) => a.localeCompare(b))
+    .map(k => toCat(k, k, groups[k]))
+
+  // shp di folder utama SATUAN LAHAN → paling bawah
+  if (groups['']) named.push(toCat('__root__', 'Satuan lahan (utama)', groups['']))
+  return named
+})
+
+const visibleSatuan = computed(() => satuanItems.value.filter(i => i.visible))
+
+function satuanPopupHtml(title, props) {
+  const rows = Object.entries(props || {})
+    .map(([k, v]) => `<div class="blok-row"><span>${escapeHtml(k)}</span><b>${v === null ? '-' : escapeHtml(v)}</b></div>`)
+    .join('')
+  return `<div class="popup-content blok-popup"><div class="blok-row"><b>${escapeHtml(title)}</b></div>${rows}</div>`
+}
+
+async function loadSatuanGeojson(item) {
+  const zip = new JSZip()
+  for (const [ext, url] of Object.entries(item.files)) {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`Gagal memuat .${ext}`)
+    zip.file(`${item.name}.${ext}`, await res.arrayBuffer())
+  }
+  let geojson = await shp(await zip.generateAsync({ type: 'arraybuffer' }))
+  if (Array.isArray(geojson)) geojson = geojson[0]
+  return geojson
+}
+
+function renderSatuan(item) {
+  if (satuanLeaflet[item.id]) {
+    map.removeLayer(satuanLeaflet[item.id])
+    delete satuanLeaflet[item.id]
+  }
+  if (!map || !item.visible || !item.geojson) return
+
+  const style = { color: item.color, weight: 1.5, opacity: 1, fillColor: item.color, fillOpacity: 0.2 }
+
+  satuanLeaflet[item.id] = L.geoJSON(item.geojson, {
+    pane: 'satuanPane',
+    style: () => style,
+    pointToLayer: (f, latlng) => L.circleMarker(latlng, { pane: 'satuanPane', radius: 5, ...style, fillOpacity: 0.8 }),
+    onEachFeature: (f, fl) => {
+      fl.on('click', (e) => {
+        if (drawMode.value || editMode.value) return
+        L.popup().setLatLng(e.latlng).setContent(satuanPopupHtml(item.name, f.properties)).openOn(map)
+      })
+    },
+  }).addTo(map)
+}
+
+async function toggleSatuan(item) {
+  if (!map || item.loading) return
+
+  if (item.visible) {
+    item.visible = false
+    renderSatuan(item)
+    showStatus(`Hidden ${item.name}`)
+    return
+  }
+
+  try {
+    if (!item.geojson) {
+      item.loading = true
+      item.error = null
+      showStatus(`Loading ${item.name}...`, 0)
+      const g = await loadSatuanGeojson(item)
+      item.geojson = markRaw(g)
+      item.count = g.features?.length || 0
+      item.visible = true
+      renderSatuan(item)
+      zoomToSatuan(item) // zoom hanya saat pertama kali dimuat
+    } else {
+      item.visible = true
+      renderSatuan(item)
+    }
+    showStatus(`Loaded ${item.name}`)
+  } catch (error) {
+    console.error('Satuan lahan loading error:', error)
+    item.error = error.message
+    item.visible = false
+    showStatus(`Failed: ${item.name}`)
+  } finally {
+    item.loading = false
+  }
+}
+
+function zoomToSatuan(item) {
+  const l = satuanLeaflet[item.id]
+  if (!l) return
+  const b = l.getBounds()
+  if (b.isValid()) map.fitBounds(b, { padding: [40, 40] })
+}
 // ── RASTER MANAGER ────────────────────────────────────────
 
 const rasterLayers = ref([])
@@ -710,7 +931,7 @@ onMounted(async () => {
 
   // pane khusus BLOK (di atas overlayPane = 400)
   map.createPane('blokPane').style.zIndex = 450
-
+  map.createPane('satuanPane').style.zIndex = 430   // di bawah BLOK (450)
   baseTileLayer = L.tileLayer(currentBasemap.value.url, {
     attribution: currentBasemap.value.attribution, maxZoom: 19,
   }).addTo(map)
@@ -721,6 +942,7 @@ onMounted(async () => {
   map.on('click', () => { basemapOpen.value = false })
 
   initializeRasterLayers()
+  initializeSatuanItems()
   await loadDefaultVectorLayer()
   await loadBlokLayer()
 })
@@ -737,7 +959,7 @@ onBeforeUnmount(() => {
         map.removeLayer(raster.layer)
       }
     })
-
+Object.values(satuanLeaflet).forEach(l => map.removeLayer(l))
     map.remove()
     map = null
   }
