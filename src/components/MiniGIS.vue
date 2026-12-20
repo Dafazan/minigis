@@ -134,7 +134,33 @@
     </button>
   </div>
 </section>
+<!-- SUB BLOK -->
+<section class="panel-section">
+  <div class="section-head">
+    <span class="section-title">Sub blok</span>
+    <span class="count-pill">{{ subBlok.count }}</span>
+  </div>
 
+  <div v-if="!subBlok.geojson" class="empty-hint">Memuat data SUB BLOK…</div>
+
+  <div v-else class="layer-item" style="cursor:default">
+    <span class="layer-chip" :style="{ borderColor: SUBBLOK_COLOR, background: SUBBLOK_COLOR + '40' }"></span>
+    <div class="layer-text">
+      <span :class="['layer-name', subBlok.visible ? '' : 'is-hidden']">SUB BLOK</span>
+      <span class="layer-meta">{{ subBlok.count }} fitur · poligon · klik untuk lihat data</span>
+    </div>
+    <button type="button" class="icon-btn" title="Zoom ke SUB BLOK" aria-label="Zoom ke SUB BLOK" @click="zoomToSubBlok">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
+    </button>
+    <button type="button" :class="['icon-btn', subBlok.visible ? 'on' : '']"
+            :title="subBlok.visible ? 'Sembunyikan SUB BLOK' : 'Tampilkan SUB BLOK'"
+            :aria-label="subBlok.visible ? 'Sembunyikan SUB BLOK' : 'Tampilkan SUB BLOK'"
+            @click="toggleSubBlok">
+      <svg v-if="subBlok.visible" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+      <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg>
+    </button>
+  </div>
+</section>
 
             <!-- RASTER MANAGER -->
             <section class="panel-section raster-section">
@@ -321,16 +347,25 @@
         </div>
 
         <!-- Floating legend -->
-        <div v-if="rasterLegend || visibleVectorLayers.length || visibleSatuan.length || (blok.geojson && blok.visible)" class="map-legend">
+        <div v-if="rasterLegend || visibleVectorLayers.length || visibleSatuan.length || (blok.geojson && blok.visible) || (subBlok.geojson && subBlok.visible)" class="map-legend">
           <div>LEGENDA</div>
 
-          <div v-if="visibleSatuan.length" class="legend-block">
-  <div class="legend-title">Satuan lahan</div>
-  <div v-for="item in visibleSatuan" :key="item.id" class="legend-item">
-    <span class="legend-symbol legend-symbol--vector"
-          :style="{ background: item.color + '33', borderColor: item.color }"></span>
-    <span class="legend-label">{{ item.name }}</span>
-  </div>
+          <div v-if="visibleVectorLayers.length" class="legend-block">
+  <template v-for="layer in visibleVectorLayers" :key="layer.id">
+    <template v-if="getColorizer(layer).legend">
+      <div class="legend-sub">{{ layer.name }} · {{ getColorizer(layer).legend.title }}</div>
+      <div v-for="it in getColorizer(layer).legend.items" :key="it.label" class="legend-item">
+        <span class="legend-symbol legend-symbol--vector"
+              :style="{ background: it.color + '55', borderColor: it.color }"></span>
+        <span class="legend-label">{{ it.label }}</span>
+      </div>
+    </template>
+    <div v-else class="legend-item">
+      <span class="legend-symbol legend-symbol--vector"
+            :style="{ background: layer.color + '33', borderColor: layer.color }"></span>
+      <span class="legend-label">{{ layer.name }}</span>
+    </div>
+  </template>
 </div>
           <div v-if="rasterLegend" class="legend-block">
             
@@ -357,6 +392,13 @@
       <span class="legend-label">BLOK</span>
     </div>
   </div>
+
+  <div v-if="subBlok.geojson && subBlok.visible" class="legend-block">
+  <div class="legend-item">
+    <span class="legend-symbol legend-symbol--vector" :style="{ background: SUBBLOK_COLOR + '33', borderColor: SUBBLOK_COLOR }"></span>
+    <span class="legend-label">SUB BLOK</span>
+  </div>
+</div>
   
         </div>
 
@@ -396,10 +438,15 @@ const vectorFileMap = Object.fromEntries(
     url
   ])
 )
-
+let defaultLayerLoading = false
 async function loadDefaultVectorLayer() {
+  // cegah pemanggilan ganda (penanda diset sebelum await apa pun)
+  if (defaultLayerLoading || layers.value.some(l => l.isDefault)) return
+  defaultLayerLoading = true
+
   try {
     showStatus('Loading default vector layer...', 0)
+   
 
     const requiredFiles = ['sptharea.shp', 'sptharea.shx', 'sptharea.dbf']
 
@@ -568,6 +615,85 @@ function zoomToBlok() {
   if (b.isValid()) map.fitBounds(b, { padding: [40, 40] })
 }
 
+// ── SUB BLOK (shapefile khusus, di bawah BLOK pada sidebar) ───────────────
+const SUBBLOK_COLOR = '#2979ff'
+const subBlok = ref({ geojson: null, visible: true, count: 0 })
+let subBlokLeaflet = null
+
+async function loadSubBlokLayer() {
+  try {
+    // Toleran terhadap variasi nama file: "Sub Blok", "SubBlok", "sub_blok", "sub-blok"
+    const base = ['sub blok', 'subblok', 'sub_blok', 'sub-blok']
+      .find(n => vectorFileMap[`${n}.shp`])
+    if (!base) throw new Error('File sub blok.shp tidak ditemukan di src/vectors')
+    for (const ext of ['shx', 'dbf']) {
+      if (!vectorFileMap[`${base}.${ext}`]) throw new Error(`Missing file: ${base}.${ext}`)
+    }
+
+    const zip = new JSZip()
+    for (const ext of ['shp', 'shx', 'dbf', 'prj', 'cpg']) {
+      const url = vectorFileMap[`${base}.${ext}`]
+      if (!url) continue
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`Failed to fetch ${base}.${ext}`)
+      zip.file(`subblok.${ext}`, await res.arrayBuffer())
+    }
+
+    let geojson = await shp(await zip.generateAsync({ type: 'arraybuffer' }))
+    if (Array.isArray(geojson)) geojson = geojson[0]
+
+    subBlok.value = {
+      geojson: markRaw(geojson),
+      visible: true,
+      count: geojson.features?.length || 0,
+    }
+    renderSubBlok()
+  } catch (error) {
+    console.error('Sub Blok loading error:', error)
+    showStatus(`Failed to load SUB BLOK: ${error.message}`)
+  }
+}
+
+function renderSubBlok() {
+  if (!map) return
+  if (subBlokLeaflet) { map.removeLayer(subBlokLeaflet); subBlokLeaflet = null }
+  if (!subBlok.value.geojson || !subBlok.value.visible) return
+
+  const baseStyle = {
+    color: SUBBLOK_COLOR, weight: 1.5, opacity: 1,
+    fill: true, fillColor: SUBBLOK_COLOR, fillOpacity: 0.12,
+  }
+
+  subBlokLeaflet = L.geoJSON(subBlok.value.geojson, {
+    pane: 'subBlokPane',
+    style: () => baseStyle,
+    pointToLayer: (f, latlng) =>
+      L.circleMarker(latlng, { pane: 'subBlokPane', radius: 5, ...baseStyle, fillOpacity: 0.8 }),
+    onEachFeature: (f, fl) => {
+      fl.on('mouseover', () => fl.setStyle({ weight: 3, fillOpacity: 0.3 }))
+      fl.on('mouseout',  () => fl.setStyle(baseStyle))
+      fl.on('click', (e) => {
+        if (drawMode.value || editMode.value) return
+        L.popup()
+          .setLatLng(e.latlng)
+          .setContent(satuanPopupHtml('SUB BLOK', f.properties))
+          .openOn(map)
+      })
+    },
+  }).addTo(map)
+}
+
+function toggleSubBlok() {
+  subBlok.value.visible = !subBlok.value.visible
+  renderSubBlok()
+}
+
+function zoomToSubBlok() {
+  if (!subBlokLeaflet) return
+  const b = subBlokLeaflet.getBounds()
+  if (b.isValid()) map.fitBounds(b, { padding: [40, 40] })
+}
+
 // ── SATUAN LAHAN (folder → subfolder → shapefile) ─────────────────────────
 const SATUAN_ROOT = '/src/vectors/SATUAN LAHAN/'
 const SATUAN_EXTS = ['shp', 'shx', 'dbf', 'prj', 'cpg']
@@ -663,12 +789,16 @@ function renderSatuan(item) {
   }
   if (!map || !item.visible || !item.geojson) return
 
-  const style = { color: item.color, weight: 1.5, opacity: 1, fillColor: item.color, fillOpacity: 0.2 }
+    const cz = getColorizer(item)
+  const styleOf = (f) => {
+    const c = cz.colorOf(f.properties)
+    return { color: c, weight: 1.5, opacity: 1, fillColor: c, fillOpacity: 0.35 }
+  }
 
   satuanLeaflet[item.id] = L.geoJSON(item.geojson, {
     pane: 'satuanPane',
-    style: () => style,
-    pointToLayer: (f, latlng) => L.circleMarker(latlng, { pane: 'satuanPane', radius: 5, ...style, fillOpacity: 0.8 }),
+    style: styleOf,
+    pointToLayer: (f, latlng) => L.circleMarker(latlng, { pane: 'satuanPane', radius: 5, ...styleOf(f), fillOpacity: 0.8 }),
     onEachFeature: (f, fl) => {
       fl.on('click', (e) => {
         if (drawMode.value || editMode.value) return
@@ -751,6 +881,81 @@ const LAYER_COLORS = [
   '#00e5ff','#ff4081','#76ff03','#ff9100','#d500f9',
   '#1de9b6','#ff1744','#ffea00','#00b0ff','#69f0ae',
 ]
+
+// ── PEWARNAAN BERDASARKAN ATRIBUT ─────────────────────────
+const CLASS_STOPS = ['#2563eb', '#facc15', '#dc2626']   // biru → kuning → merah
+const NO_DATA_COLOR = '#9e9e9e'
+// Kolom yang tidak dipakai untuk warna random (ID, luas, dll.)
+const SKIP_FIELDS = /^(fid|objectid|id|gid|shape.*|luas.*|area.*|perimeter|length|keliling)$/i
+
+const hexToRgb = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))
+function rampColor(t) {
+  t = Math.min(1, Math.max(0, t))
+  const seg = t * (CLASS_STOPS.length - 1)
+  const i = Math.min(CLASS_STOPS.length - 2, Math.floor(seg))
+  const f = seg - i
+  const a = hexToRgb(CLASS_STOPS[i]), b = hexToRgb(CLASS_STOPS[i + 1])
+  return '#' + a.map((v, k) => Math.round(v + (b[k] - v) * f).toString(16).padStart(2, '0')).join('')
+}
+
+function buildColorizer(geojson, fallback) {
+  const feats = geojson?.features || []
+  const none = { colorOf: () => fallback, legend: null }
+  if (!feats.length) return none
+
+  const keys = Object.keys(feats[0].properties || {})
+
+  // 1) Ada kolom "Class" → equal interval (kecil = biru, besar = merah)
+  const classKey = keys.find(k => k.toLowerCase() === 'class')
+  if (classKey) {
+    const nums = feats.map(f => Number(f.properties?.[classKey])).filter(Number.isFinite)
+    if (nums.length) {
+      const vals = [...new Set(nums)].sort((a, b) => a - b)
+      const min = vals[0], max = vals[vals.length - 1]
+      const tOf = v => (max === min ? 0 : (v - min) / (max - min))
+      const colorOf = (p) => {
+        const v = Number(p?.[classKey])
+        return Number.isFinite(v) ? rampColor(tOf(v)) : NO_DATA_COLOR
+      }
+      const items = vals.length <= 8
+        ? vals.map(v => ({ label: `Class ${v}`, color: rampColor(tOf(v)) }))
+        : [0, 0.25, 0.5, 0.75, 1].map(t => ({
+            label: `Class ${+(min + t * (max - min)).toFixed(2)}`, color: rampColor(t),
+          }))
+      return { colorOf, legend: { title: 'Class', items } }
+    }
+  }
+
+  // 2) Tidak ada Class → warna random per nilai unik atribut
+  const key = keys.find(k => {
+    if (SKIP_FIELDS.test(k)) return false
+    const u = new Set(feats.map(f => f.properties?.[k]))
+    return u.size >= 2 && u.size <= 50
+  })
+  if (!key) return none
+
+  const uniques = [...new Set(feats.map(f => String(f.properties?.[key] ?? '-')))].sort()
+  const colorMap = {}
+  uniques.forEach((v, i) => {
+    // golden angle → warna tersebar & selalu sama untuk data yang sama
+    colorMap[v] = `hsl(${(i * 137.508) % 360}, 65%, 50%)`
+  })
+  return {
+    colorOf: (p) => colorMap[String(p?.[key] ?? '-')] || NO_DATA_COLOR,
+    legend: { title: key, items: uniques.map(v => ({ label: v, color: colorMap[v] })) },
+  }
+}
+
+// cache supaya tidak dihitung ulang tiap render
+const colorizerCache = new Map()
+function getColorizer(obj) {
+  const n = obj.geojson?.features?.length || 0
+  const c = colorizerCache.get(obj.id)
+  if (c && c.n === n && c.fb === obj.color) return c.cz
+  const cz = markRaw(buildColorizer(obj.geojson, obj.color))
+  colorizerCache.set(obj.id, { n, fb: obj.color, cz })
+  return cz
+}
 
 // ── State ────────────────────────────────────────────────────────────────────
 const mapEl       = ref(null)
@@ -931,6 +1136,7 @@ onMounted(async () => {
 
   // pane khusus BLOK (di atas overlayPane = 400)
   map.createPane('blokPane').style.zIndex = 450
+    map.createPane('subBlokPane').style.zIndex = 460   // di atas BLOK supaya popup bisa diklik
   map.createPane('satuanPane').style.zIndex = 430   // di bawah BLOK (450)
   baseTileLayer = L.tileLayer(currentBasemap.value.url, {
     attribution: currentBasemap.value.attribution, maxZoom: 19,
@@ -945,6 +1151,9 @@ onMounted(async () => {
   initializeSatuanItems()
   await loadDefaultVectorLayer()
   await loadBlokLayer()
+    await loadDefaultVectorLayer()
+  await loadBlokLayer()
+  await loadSubBlokLayer()
 })
 
 onBeforeUnmount(() => {
@@ -960,6 +1169,7 @@ onBeforeUnmount(() => {
       }
     })
 Object.values(satuanLeaflet).forEach(l => map.removeLayer(l))
+    if (subBlokLeaflet) map.removeLayer(subBlokLeaflet)
     map.remove()
     map = null
   }
@@ -1365,11 +1575,16 @@ function syncLeafletLayer(id) {
     return
   }
 
+    const cz = getColorizer(layer)
   const gLayer = L.geoJSON(layer.geojson, {
-    style: () => ({ color: layer.color, fillColor: layer.color, weight: 2, fillOpacity: 0.25, opacity: 0.9 }),
-    pointToLayer: (f, latlng) => L.circleMarker(latlng, {
-      radius: 6, color: layer.color, fillColor: layer.color, fillOpacity: 0.8, weight: 2,
-    }),
+    style: (f) => {
+      const c = cz.colorOf(f.properties)
+      return { color: c, fillColor: c, weight: 2, fillOpacity: 0.35, opacity: 0.9 }
+    },
+    pointToLayer: (f, latlng) => {
+      const c = cz.colorOf(f.properties)
+      return L.circleMarker(latlng, { radius: 6, color: c, fillColor: c, fillOpacity: 0.8, weight: 2 })
+    },
     onEachFeature: (f, fl) => {
       const props = f.properties || {}
       const html = Object.entries(props).map(([k, v]) => `<b>${k}</b>: ${v}`).join('<br>')
@@ -2193,6 +2408,8 @@ export const ToolbarBtn = defineComponent({
   image-rendering: pixelated;
   image-rendering: -moz-crisp-edges;
   image-rendering: crisp-edges;
+
+.legend-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
 
   /* Popup BLOK */
 .blok-popup { display: flex; flex-direction: column; gap: 4px; min-width: 130px; }
