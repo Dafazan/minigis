@@ -573,6 +573,8 @@ async function loadBlokLayer() {
       count: geojson.features?.length || 0,
     }
     renderBlok()
+
+    zoomToBlok()
   } catch (error) {
     console.error('Blok loading error:', error)
     showStatus(`Failed to load BLOK: ${error.message}`)
@@ -1147,11 +1149,8 @@ onMounted(async () => {
   // close basemap dropdown on map click
   map.on('click', () => { basemapOpen.value = false })
 
-  initializeRasterLayers()
+    initializeRasterLayers()
   initializeSatuanItems()
-  await loadDefaultVectorLayer()
-  await loadBlokLayer()
-    await loadDefaultVectorLayer()
   await loadBlokLayer()
   await loadSubBlokLayer()
 })
